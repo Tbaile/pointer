@@ -36,7 +36,13 @@ class LogMcpToolCalls
         $tool = $request->json('params.name');
         $arguments = $request->json('params.arguments');
         // Failed validation can also carry phone numbers, linked IDs or dialplan selectors.
-        if (in_array($tool, ['asterisk-cli', 'nethvoice-call-attempt'], true)) {
+        if (in_array($tool, [
+            'asterisk-cli',
+            'nethvoice-call-attempt',
+            'nethvoice-signaling-path',
+            'ns8-module-runtime',
+            'ns8-log-summary',
+        ], true)) {
             $sos = $arguments['sos_id'] ?? null;
             $command = $arguments['command'] ?? null;
             $module = $arguments['module'] ?? null;

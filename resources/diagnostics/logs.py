@@ -6,6 +6,7 @@ import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = datetime.timezone.utc
+EPOCH = datetime.datetime(1970, 1, 1, tzinfo=UTC)
 LINE_LIMIT = 500
 BYTE_LIMIT = 1024 * 1024
 PATTERNS = {
@@ -77,8 +78,11 @@ def scoped_records(source, ctx, unit, uid, start, end):
                "--from=" + start.isoformat(), "--to=" + end.isoformat(), query]
         limit_option = "--limit="
     else:
+        # journalctl includes --until, so stop at the last microsecond in the window.
+        until = end - datetime.timedelta(microseconds=1)
         cmd = ["journalctl", "--quiet", "--no-pager", "--output=json", "--output-fields=MESSAGE,_UID," + field,
-               "--since=@" + str(start.timestamp()), "--until=@" + str(end.timestamp()),
+               "--since=" + start.strftime("%Y-%m-%d %H:%M:%S.%f UTC"),
+               "--until=" + until.strftime("%Y-%m-%d %H:%M:%S.%f UTC"),
                "_UID=" + str(uid), field + "=" + unit]
         limit_option = "--lines="
     limit = LINE_LIMIT + 1
@@ -93,6 +97,7 @@ def scoped_records(source, ctx, unit, uid, start, end):
     if not limit:
         return summarize([], True)
     rows = []
+    truncated = limit < LINE_LIMIT + 1
     for line in raw.splitlines():
         try:
             data = json.loads(line)
@@ -101,16 +106,24 @@ def scoped_records(source, ctx, unit, uid, start, end):
             else:
                 if data["_UID"] != str(uid) or data[field] != unit:
                     raise ReadError("journal_scope_mismatch")
-                when = datetime.datetime.fromtimestamp(int(data["__REALTIME_TIMESTAMP"]) / 1000000, UTC)
+                when = EPOCH + datetime.timedelta(microseconds=int(data["__REALTIME_TIMESTAMP"]))
                 msg = data["MESSAGE"]
-            if not start <= when <= end or not isinstance(msg, str):
+            if when == end:
+                continue
+            if not start <= when < end:
+                raise ReadError("invalid_log_record")
+            # journalctl's JSON format omits fields over 4 KiB as null.
+            if source == "journal" and msg is None:
+                msg = ""
+                truncated = True
+            if not isinstance(msg, str):
                 raise ReadError("invalid_log_record")
             rows.append((when, msg))
         except (ValueError, KeyError, TypeError, OverflowError):
             raise ReadError("unsupported_log_format")
     # On a byte-limited retry, the smaller prefix is a lower bound even when
     # every returned row fits. An exact 500 rows in an unrestricted read is complete.
-    return summarize(rows, limit < LINE_LIMIT + 1)
+    return summarize(rows, truncated)
 
 
 FULL_TAIL = """import os, stat, sys
@@ -157,9 +170,9 @@ def full_log(ctx, start, end):
         except ValueError:
             raise ReadError("unsupported_full_log_timestamp")
         dated += 1
-        if when != other and (start <= when <= end or start <= other <= end):
+        if when != other and (start <= when < end or start <= other < end):
             raise ReadError("ambiguous_full_log_timestamp")
-        if start <= when <= end:
+        if start <= when < end:
             rows.append((when, line[m.end():]))
             if len(rows) > LINE_LIMIT:
                 break

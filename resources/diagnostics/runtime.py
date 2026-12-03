@@ -5,9 +5,16 @@ import re
 
 SHOW = "Id,LoadState,Type,ActiveState,SubState,Result,NRestarts,TriggeredBy,UnitFileState,LastTriggerUSec,NextElapseUSecRealtime,ExecMainExitTimestampMonotonic"
 INSPECT = "{{.Name}}|{{.State.Status}}|{{.RestartCount}}|{{.State.OOMKilled}}|{{if .State.Healthcheck}}{{.State.Healthcheck.Status}}{{end}}"
+SATELLITE_BEHAVIOR = {
+    "1.7.7": "legacy",
+    "1.7.8": "legacy",
+    "1.7.14": "legacy",
+    "1.8.8-testing.25": "reconcile",
+}
 
 
 def nv_features(ctx):
+    behavior = SATELLITE_BEHAVIOR.get(ctx["version"])
     keys = ["NETHVOICE_HOTEL", "SATELLITE_CALL_TRANSCRIPTION_ENABLED", "SATELLITE_VOICEMAIL_TRANSCRIPTION_ENABLED",
             "SATELLITE_CALL_SUMMARY_ENABLED", "VOICE_AGENT_ENABLED"]
     # Read only the feature flags and the persisted reconciliation bit. A
@@ -30,14 +37,13 @@ print(json.dumps(values))
         flags = json.loads(read(ctx["prefix"] + ["python3", "-I", "-c", script, *keys]))
         if not isinstance(flags, dict):
             flags = {}
-        elif ctx["version"] == "1.7.7":
-            # The tagged get-integrations and get-nethvoice-hotel actions
-            # default these fields to False when the variable is absent.
+        elif behavior == "legacy":
+            # The tagged read actions default these fields to False when absent.
             for key in keys[:4]:
                 flags.setdefault(key, False)
     except (ReadError, ValueError):
         flags = {}
-    flags["legacy_satellite"] = ctx["version"] == "1.7.7"
+    flags["satellite_behavior"] = behavior
     try:
         wizard = read(ctx["prefix"] + ["podman", "exec", "mariadb", "sh", "-c",
                       'MYSQL_PWD="$AMPDBPASS" exec mariadb --protocol=TCP --connect-timeout=2 '
@@ -55,17 +61,20 @@ def any_enabled(values):
 
 def expected(name, flags, enabled=None):
     trans = [flags.get("SATELLITE_CALL_TRANSCRIPTION_ENABLED"), flags.get("SATELLITE_VOICEMAIL_TRANSCRIPTION_ENABLED")]
-    if flags.get("legacy_satellite"):
-        # 1.7.7 set-integrations keeps the previously enabled database
+    behavior = flags.get("satellite_behavior")
+    satellite = database = transcription = None
+    if behavior == "legacy":
+        # Legacy set-integrations keeps the previously enabled database
         # running when transcription is switched off. Summary has no service gate.
-        satellite = any_enabled(trans)
+        satellite = transcription = any_enabled(trans)
         database = any_enabled(trans + [{"enabled": True, "disabled": False}.get(enabled)])
-    else:
+    elif behavior == "reconcile":
+        transcription = any_enabled(trans)
         satellite = any_enabled(trans + [flags.get("VOICE_AGENT_ENABLED")])
         database = any_enabled(trans + [flags.get("historical_postgresql"), flags.get("SATELLITE_CALL_SUMMARY_ENABLED")])
     conditional = {
         "satellite.service": satellite,
-        "satellite-mqtt.service": any_enabled(trans), "satellite-recordings-cleanup.timer": any_enabled(trans),
+        "satellite-mqtt.service": transcription, "satellite-recordings-cleanup.timer": transcription,
         "satellite-pgsql.service": database,
         "nethvoice-hotel-alarms.timer": flags.get("NETHVOICE_HOTEL"),
     }

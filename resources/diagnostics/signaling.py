@@ -123,9 +123,14 @@ def listener_check(raw, pids, protocol, port, address=None):
     return {'status': status, 'socket_count': len(states) + other_binds, 'owner': 'asterisk' if status == 'owned' else None}
 
 
+EMPTY_DISPATCHER = 'error: 500 - No Destination Sets'
+
+
 def dispatcher_check(raw, set_id, destinations):
     if raw is None or set_id is None:
         return {'status': 'unavailable'}
+    if raw.strip() == EMPTY_DISPATCHER:
+        return {'status': 'missing'}
     seen_sets, live, current, pending = set(), [], None, None
     count = re.search(r'^\s*NRSETS:\s*(\d+)\s*$', raw, re.M)
     if not count:
@@ -272,7 +277,11 @@ def collect(params, ctx):
             persisted['status'] = 'consistent' if endpoints == [expected] else 'mismatched'
         # Expose only numeric destination ports, never arbitrary URI fields.
         persisted['ports'] = sorted({endpoint[1] for endpoint in endpoints if endpoint is not None})
-    raw = optional(lambda: read(['runagent', '-m', proxy, 'podman', 'exec', 'kamailio', 'kamcmd', 'dispatcher.list', 'short'])) if set_id is not None else None
+    raw = None
+    if set_id is not None:
+        raw = optional(lambda: read(
+            ['runagent', '-m', proxy, 'podman', 'exec', 'kamailio', 'kamcmd', 'dispatcher.list', 'short'],
+            expected_failure=re.compile(re.escape(EMPTY_DISPATCHER))))
     dispatcher = dispatcher_check(raw, set_id, destinations)
     statuses = [topology, persisted['status'], dispatcher['status']] + [v['status'] for v in [*ports.values(), *listeners.values()]]
     if all(s == 'unavailable' for s in statuses):

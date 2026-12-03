@@ -34,8 +34,11 @@ for name in names:
         module = ctx["module"]
         patterns = [f"{module}.service", f"{module}-*.service", f"{module}.timer", f"{module}-*.timer",
                     f"agent@{module}.service"]
-        listing = read(manager(ctx) + ["list-unit-files", "--plain", "--no-legend", "--no-pager", *patterns])
-        names = [line.split()[0] for line in listing.splitlines() if line.strip()]
+        names = listed_units(ctx, "list-unit-files", patterns)
+        # A running agent instance can come from the shared agent@.service template.
+        agent = f"agent@{module}.service"
+        if agent in listed_units(ctx, "list-units", [agent]):
+            names.add(agent)
         names = [n for n in names if n.startswith(module + "-") or n in patterns]
     if any(not UNIT_RE.fullmatch(n) for n in names):
         raise ReadError("unsupported_unit_name")

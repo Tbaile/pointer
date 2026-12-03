@@ -104,6 +104,26 @@ class SignalingTests(unittest.TestCase):
         self.rows = []
         self.assertEqual('missing', self.collect()['persisted_route']['status'])
 
+    def test_dispatcher_empty_fault_differs_from_read_failure(self):
+        real_read = collector['read']
+        fixture_read = self.read
+        commands = (
+            ('missing', "printf 'error: 500 - No Destination Sets\\n'; exit 1"),
+            ('unavailable', "printf 'Permission denied\\n' >&2; exit 1"),
+            ('unavailable', "printf 'Connection refused\\n' >&2; exit 1"),
+        )
+        for expected, command in commands:
+            with self.subTest(expected=expected, command=command):
+                def read(argv, **kwargs):
+                    if 'kamcmd' in argv:
+                        return real_read(['sh', '-c', command], **kwargs)
+                    return fixture_read(argv, **kwargs)
+                self.read = read
+                out = self.collect()
+                self.assertEqual('consistent', out['persisted_route']['status'])
+                self.assertEqual(expected, out['dispatcher']['status'])
+                self.assertEqual('inconsistent' if expected == 'missing' else 'unknown', out['status'])
+
     def test_owner_visibility_and_foreign_process(self):
         self.owner = ''
         self.assertEqual('unknown', self.collect()['status'])

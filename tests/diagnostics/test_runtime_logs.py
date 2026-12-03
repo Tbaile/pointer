@@ -35,6 +35,15 @@ def rootless_units(argv, **kwargs):
     raise AssertionError(argv)
 
 
+def rootful_units(argv, **kwargs):
+    if "list-unit-files" in argv:
+        return "basic.target static\ndemo1-worker.service enabled\ndemo10-worker.service enabled"
+    if "list-units" in argv:
+        assert argv[argv.index("--") + 1:] == ["basic.target", "agent@demo1.service"]
+        return "basic.target loaded active active\nagent@demo1.service loaded active running"
+    raise AssertionError(argv)
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.api = load("runtime")
@@ -97,14 +106,18 @@ NRestarts=4
     def test_rootful_isolation_and_oom(self):
         def read(argv, **kwargs):
             if argv[0] == "systemctl":
-                return "demo1-worker.service enabled\ndemo10-worker.service enabled\nagent@demo1.service static"
+                if "show" in argv:
+                    self.assertEqual(argv[argv.index("--") + 1:], ["agent@demo1.service", "demo1-worker.service"])
+                    return "Id=agent@demo1.service\nLoadState=loaded\nActiveState=active"
+                return rootful_units(argv)
             self.assertEqual(argv[0], "podman")
             if "ps" in argv:
                 self.assertIn("name=^demo1(-|$)", argv)
                 return "abcdefabcdef\n"
             return "demo1-worker|exited|42|true|"
         self.api["read"] = read
-        self.assertEqual(self.api["module_units"](ROOT), ["agent@demo1.service", "demo1-worker.service"])
+        agent = self.api["unit_evidence"](ROOT)["units"][0]
+        self.assertEqual((agent["name"], agent["state"]), ("agent@demo1.service", "active"))
         row = self.api["container_evidence"](ROOT)["containers"][0]
         self.assertTrue(row["oom_killed"])
         self.assertEqual(row["restarts"], 42)
@@ -122,7 +135,8 @@ NRestarts=4
 
     def test_conditional_and_retained_services(self):
         flags = {"SATELLITE_CALL_TRANSCRIPTION_ENABLED": False, "SATELLITE_VOICEMAIL_TRANSCRIPTION_ENABLED": False,
-                 "VOICE_AGENT_ENABLED": False, "NETHVOICE_HOTEL": False, "historical_postgresql": True}
+                 "VOICE_AGENT_ENABLED": False, "NETHVOICE_HOTEL": False, "historical_postgresql": True,
+                 "satellite_behavior": "reconcile"}
         exp = self.api["expected"]
         self.assertEqual(exp("satellite.service", flags), "inactive")
         self.assertEqual(exp("satellite-pgsql.service", flags), "active")
@@ -134,13 +148,14 @@ NRestarts=4
                              SATELLITE_CALL_SUMMARY_ENABLED=False)), "inactive")
         self.assertEqual(exp("satellite-pgsql.service", dict(flags, historical_postgresql=False,
                              SATELLITE_CALL_SUMMARY_ENABLED=True)), "active")
-        legacy = dict(flags, legacy_satellite=True, SATELLITE_CALL_SUMMARY_ENABLED=True)
+        legacy = dict(flags, satellite_behavior="legacy", SATELLITE_CALL_SUMMARY_ENABLED=True)
         self.assertEqual(exp("satellite-pgsql.service", legacy, "disabled"), "inactive")
         self.assertEqual(exp("satellite-pgsql.service", legacy, "enabled"), "active")
 
     def test_feature_defaults_depend_on_release_and_successful_read(self):
         self.api["read"] = lambda argv, **kwargs: "{}" if "python3" in argv else ""
-        for version, expectation in (("future", "unknown"), ("1.7.7", "inactive")):
+        for version, expectation in (("future", "unknown"), ("1.7.7", "inactive"),
+                                     ("1.7.8", "inactive"), ("1.7.14", "inactive")):
             flags = self.api["nv_features"](dict(USER, version=version))
             self.assertEqual(self.api["expected"]("satellite.service", flags), expectation)
         def denied(argv, **kwargs):
@@ -148,6 +163,27 @@ NRestarts=4
         self.api["read"] = denied
         flags = self.api["nv_features"](dict(USER, version="1.7.7"))
         self.assertEqual(self.api["expected"]("satellite.service", flags), "unknown")
+
+    def test_summary_only_postgresql_expectation_requires_verified_behavior(self):
+        features = json.dumps({
+            "SATELLITE_CALL_TRANSCRIPTION_ENABLED": False,
+            "SATELLITE_VOICEMAIL_TRANSCRIPTION_ENABLED": False,
+            "SATELLITE_CALL_SUMMARY_ENABLED": True,
+            "historical_postgresql": False,
+        })
+        def read(argv, **kwargs):
+            if "show" in argv:
+                return "Id=satellite-pgsql.service\nLoadState=loaded\nActiveState=inactive\nUnitFileState=disabled"
+            return features if "python3" in argv else ""
+        self.api.update(read=read, module_units=lambda ctx: ["satellite-pgsql.service"])
+        for version, expected, assessment in (
+            ("1.7.7", "inactive", "expected"), ("1.7.8", "inactive", "expected"),
+            ("1.7.14", "inactive", "expected"), ("1.8.8-testing.25", "active", "unexpected_state"),
+            ("unverified", "unknown", "observed"),
+        ):
+            with self.subTest(version=version):
+                row = self.api["unit_evidence"](dict(USER, product="nethvoice", version=version))["units"][0]
+                self.assertEqual((row["expected"], row["assessment"]), (expected, assessment))
 
     def test_wizard_reads_configured_mariadb_tcp_endpoint(self):
         def read(argv, **kwargs):
@@ -238,6 +274,58 @@ class LogTests(unittest.TestCase):
                          {"count": 2, "first": "2026-03-04T10:00:40+00:00", "last": "2026-03-04T10:01:40+00:00"})
         self.assertNotIn("private", str(out))
 
+    def test_oversized_journal_message_preserves_other_records(self):
+        def read(argv, **kwargs):
+            if argv[0] != "journalctl":
+                raise self.api["ReadError"]("read_failed")
+            return "\n".join(json.dumps({
+                "_UID": "1234", "_SYSTEMD_USER_UNIT": "freepbx.service",
+                "__REALTIME_TIMESTAMP": "1772618400000000", "MESSAGE": message,
+            }) for message in ("Out of memory", None, "Out of memory"))
+        self.api["read"] = read
+        out = self.api["collect"](self.args, self.ctx)
+        self.assertEqual((out["status"], out["records_scanned"]), ("capped", 3))
+        self.assertEqual(out["categories"]["out_of_memory"]["count"], 2)
+
+    def test_rootful_agent_log_is_scoped(self):
+        api = load("logs")
+        def read(argv, **kwargs):
+            if argv[0] == "systemctl":
+                return rootful_units(argv)
+            self.assertIn('uid="0"', argv[-1])
+            self.assertIn('unit="_SYSTEMD_UNIT"', argv[-1])
+            self.assertIn('unit="agent@demo1.service"', argv[-1])
+            return ""
+        api["read"] = read
+        result = api["collect"](dict(self.args, unit="agent@demo1.service"), ROOT)
+        self.assertEqual((result["source"], result["status"]), ("loki", "empty"))
+
+    def test_all_sources_use_half_open_windows(self):
+        start, end = self.api["time_window"](PERIOD)
+        for source in ("loki", "journal", "asterisk_full"):
+            with self.subTest(source=source):
+                def read(argv, **kwargs):
+                    if "printenv" in argv:
+                        return "UTC"
+                    if source == "asterisk_full":
+                        return "complete\n[2026-03-04 10:00:00] Out of memory\n[2026-03-04 11:00:00] Out of memory"
+                    if argv[0] == "journalctl":
+                        self.assertIn("--until=2026-03-04 10:59:59.999999 UTC", argv)
+                        return "\n".join(json.dumps({
+                            "_UID": "1234", "_SYSTEMD_USER_UNIT": "freepbx.service",
+                            "__REALTIME_TIMESTAMP": str(int(t.timestamp()) * 1000000), "MESSAGE": "Out of memory",
+                        }) for t in (start, end))
+                    if source == "journal":
+                        raise self.api["ReadError"]("read_failed")
+                    self.assertIn("--to=" + end.isoformat(), argv)
+                    return "\n".join(json.dumps({"timestamp": t.isoformat(), "line": "Out of memory"}) for t in (start, end))
+                self.api["read"] = read
+                args = dict(self.args, source="asterisk_full") if source == "asterisk_full" else self.args
+                result = self.api["collect"](args, self.ctx)
+                self.assertEqual(result["source"], source)
+                self.assertEqual(result["categories"]["out_of_memory"],
+                                 {"count": 1, "first": start.isoformat(), "last": start.isoformat()})
+
     def test_mismatched_unit_or_uid(self):
         for uid, unit in (("1000", "freepbx.service"), ("1234", "other.service")):
             def read(argv, **kwargs):
@@ -293,7 +381,9 @@ class LogTests(unittest.TestCase):
         self.assertEqual(result["status"], "read")
         self.assertEqual(set(result["categories"]), {"media_negotiation"})
         for hour in ("00", "01"):
-            window = {"from": f"2026-10-25T{hour}:25:00Z", "to": f"2026-10-25T{hour}:35:00Z"}
+            window = {"from": f"2026-10-25T{hour}:25:00Z", "to": f"2026-10-25T{hour}:30:00Z"}
+            self.assertEqual(self.api["collect"](dict(args, **window), self.ctx)["status"], "empty")
+            window = {"from": f"2026-10-25T{hour}:30:00Z", "to": f"2026-10-25T{hour}:35:00Z"}
             with self.assertRaisesRegex(self.api["ReadError"], "ambiguous_full_log_timestamp"):
                 self.api["collect"](dict(args, **window), self.ctx)
 
