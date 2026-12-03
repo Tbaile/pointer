@@ -3,10 +3,12 @@
 namespace App\Mcp\Tools\NethServer;
 
 use App\Contracts\RemoteExecutor;
+use App\Services\Remote\PassiveDiagnostic;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
+use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Title;
 use Laravel\Mcp\Server\Tool;
@@ -21,6 +23,7 @@ use Throwable;
     Run a read-only Asterisk CLI command in the `freepbx` container of a NethVoice module (`asterisk -rx`) and return its output.
     Only works on `nethserver` machines, for a NethVoice instance on the node of the current session.
 
+    - `dialplan show`: inspect one loaded context, optionally one extension. Returns sanitized priorities and application names.
     - `core show channels count`: active channels, active calls and calls processed since start. Run it right before suggesting any restart of Asterisk, FreePBX, the proxy or CTI: a non-zero `active calls` means the restart drops calls.
     - `core show uptime`: `System uptime` and `Last reload`. An uptime shorter than the module containers' one means Asterisk restarted on its own.
     - `core show version`: the Asterisk version.
@@ -34,6 +37,7 @@ use Throwable;
 class AsteriskCli extends Tool
 {
     private const array COMMANDS = [
+        'dialplan show',
         'core show channels count',
         'core show uptime',
         'core show version',
@@ -55,13 +59,24 @@ class AsteriskCli extends Tool
     /**
      * Handle the tool request.
      */
-    public function handle(Request $request): Response
+    public function handle(Request $request): Response|ResponseFactory
     {
-        $validated = $request->validate([
+        $rules = [
             'sos_id' => ['required', 'string'],
             'module' => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9_.-]+$/'],
             'command' => ['required', 'in:'.implode(',', self::COMMANDS)],
-        ]);
+            'context' => ['required_if:command,dialplan show', 'missing_unless:command,dialplan show', 'string', 'regex:/^[A-Za-z][A-Za-z0-9_-]{0,63}$/D'],
+            'extension' => ['missing_unless:command,dialplan show', 'string', 'regex:/^[0-9*#A-Za-z+][0-9*#A-Za-z+_-]{0,31}$/D'],
+        ];
+        if (array_diff_key($request->all(), $rules)) {
+            return Response::error('Unsupported Asterisk argument.');
+        }
+        $validated = $request->validate($rules);
+        if ($validated['command'] === 'dialplan show') {
+            $request->validate(['sos_id' => ['uuid'], 'module' => ['regex:/^nethvoice[0-9]+$/D']]);
+
+            return PassiveDiagnostic::run($this->executor, 'dialplan', $validated);
+        }
 
         $command = 'runagent -m '.escapeshellarg($validated['module']).' podman exec freepbx asterisk -rx '.escapeshellarg($validated['command']).' 2>&1';
 
@@ -112,6 +127,8 @@ class AsteriskCli extends Tool
             'module' => $schema->string()
                 ->description('NethVoice instance id from `list-modules`, e.g. `nethvoice1`.')
                 ->required(),
+            'context' => $schema->string()->description('Loaded Asterisk context, required for dialplan show.'),
+            'extension' => $schema->string()->description('Optional exact extension for dialplan show.'),
             'command' => $schema->string()
                 ->enum(self::COMMANDS)
                 ->description('Asterisk CLI command to run, e.g. `core show channels count`.')

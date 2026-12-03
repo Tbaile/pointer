@@ -97,3 +97,39 @@ CI runs Pint, PHPStan, Prettier and Pest on every push and pull request against 
 ## License
 
 AGPL-3.0-or-later.
+
+## Passive NethVoice diagnostics
+
+Start with `list-modules` to identify the PBX on the selected node. Use
+`nethvoice-signaling-path` for SIP allocation, socket ownership, the persisted
+proxy route and live dispatcher state. Use `ns8-module-runtime` for unit,
+container and storage evidence. A failed layer can coexist with successful reads.
+
+Use `ns8-log-summary` for error categories in one module unit and incident
+window. The explicit `asterisk_full` source reads the local FreePBX full log.
+For a particular call, `nethvoice-call-attempt` accepts its linked ID or an exact
+number pair and a timezone-qualified window of at most 15 minutes. CDR and CEL
+have independent coverage and truncation flags. For the currently loaded route,
+use `asterisk-cli` with `command="dialplan show"`, `context`, and an optional
+`extension`. Its output describes the loaded priorities at observation time.
+
+### Configuration status assessment
+
+Three additional status fields are feasible on releases with the corresponding
+FreePBX schema. These are candidates for a future `nethvoice-config-status` tool.
+
+- **Pending Apply Config** can be projected from the single `need_reload` row in
+  `asterisk.admin`. Map recognized true and false values explicitly and classify
+  missing, conflicting or unreadable values as unknown. The NethVoice FreePBX
+  entrypoint uses this flag to request a reload.
+- **Legacy NAT settings present** can use an existence check on
+  `asterisk.sipsettings` for `externip_val` and the `localnet_` and `netmask_`
+  keys, matching NethVoice's `85_asterisk.clean_legacy_sip_nat.sql` migration.
+  Modern PJSIP NAT overrides belong to a separate setting family. Key presence
+  alone does not establish a routing fault.
+- **Trunk mode** needs the selected PJSIP trunk's registration and authentication
+  fields and positive evidence for an IP identification rule. NethVoice's
+  `nethcti3/functions.inc.php` handles trunks with registration disabled and
+  outbound authentication enabled. Classify that case separately from IP-based
+  identification. Return unknown when the installed schema or match evidence
+  cannot establish the mode. These checks require no credential or address output.

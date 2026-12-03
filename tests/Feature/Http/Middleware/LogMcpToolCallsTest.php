@@ -72,3 +72,18 @@ test('requests other than tool calls are not recorded', function () {
 
     expect(McpToolCall::count())->toBe(0);
 });
+
+test('sensitive selectors are excluded from failed diagnostic audits', function (string $tool, array $selectors) {
+    Passport::actingAs(User::factory()->role(Role::Technician)->create(), guard: 'passport');
+    $target = 'aa000000-0000-4000-8000-000000000001';
+    postJson('/mcp/pointer', [
+        'jsonrpc' => '2.0',
+        'id' => 1,
+        'method' => 'tools/call',
+        'params' => ['name' => $tool, 'arguments' => ['sos_id' => $target, ...$selectors]],
+    ])->assertOk();
+    expect(McpToolCall::sole())->success->toBeFalse()->arguments->toBe(['sos_id' => $target]);
+})->with([
+    ['nethvoice-call-attempt', ['caller' => '5550000', 'linkedid' => '123.45']],
+    ['asterisk-cli', ['command' => 'dialplan show', 'extension' => '5550000']],
+]);

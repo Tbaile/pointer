@@ -1,0 +1,218 @@
+"""Use synthetic command results at the same collector boundary as Pointer."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "resources/diagnostics"
+USER = dict(module="demo1", rootless=True, prefix=["runagent", "-m", "demo1"], product="demo", node="2")
+ROOT = dict(USER, rootless=False, prefix=[])
+PERIOD = {"from": "2026-03-04T10:00:00Z", "to": "2026-03-04T11:00:00Z"}
+
+
+def load(name):
+    env = {}
+    for src in ("common", "units", name):
+        exec(compile((SCRIPTS / (src + ".py")).read_text(), src, "exec"), env)
+    return env
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.api = load("runtime")
+
+    def test_idle_oneshot_and_loop(self):
+        data = """Id=job.service
+LoadState=loaded
+Type=oneshot
+ActiveState=inactive
+SubState=dead
+Result=success
+ExecMainExitTimestampMonotonic=100000
+TriggeredBy=job.timer
+
+Id=job.timer
+LoadState=loaded
+ActiveState=active
+SubState=waiting
+
+Id=worker.service
+LoadState=loaded
+Type=simple
+ActiveState=activating
+SubState=auto-restart
+NRestarts=4
+"""
+        def read(argv, **kwargs):
+            self.assertEqual(argv[:3], USER["prefix"])
+            return data if "show" in argv else "job.service\njob.timer\nworker.service\n"
+        self.api["read"] = read
+        rows = self.api["unit_evidence"](USER)["units"]
+        self.assertEqual([u["assessment"] for u in rows], ["scheduled_idle", "observed", "restart_loop"])
+        self.assertEqual(rows[0]["timers"], {"job.timer": "active"})
+
+    def test_rootful_isolation_and_oom(self):
+        def read(argv, **kwargs):
+            if argv[0] == "systemctl":
+                return "demo1-worker.service enabled\ndemo10-worker.service enabled\nagent@demo1.service static"
+            self.assertEqual(argv[0], "podman")
+            if "ps" in argv:
+                self.assertIn("name=^demo1(-|$)", argv)
+                return "abcdefabcdef\n"
+            return "demo1-worker|exited|42|true|"
+        self.api["read"] = read
+        self.assertEqual(self.api["module_units"](ROOT), ["agent@demo1.service", "demo1-worker.service"])
+        row = self.api["container_evidence"](ROOT)["containers"][0]
+        self.assertTrue(row["oom_killed"])
+        self.assertEqual(row["restarts"], 42)
+
+    def test_overlay_initialization_preserves_units(self):
+        with self.assertRaisesRegex(self.api["ReadError"], "^storage_overlay_l_exists$"):
+            self.api["read"](["sh", "-c", "echo 'configure storage: mkdir /sensitive/overlay/l: file exists' >&2; exit 1"])
+        def fail(ctx):
+            raise self.api["ReadError"]("storage_overlay_l_exists")
+        self.api.update(unit_evidence=lambda ctx: {"units": []}, container_evidence=fail, storage_evidence=fail)
+        out = self.api["collect"]({}, USER)
+        self.assertEqual(out["podman"]["reason"], "storage_overlay_l_exists")
+        self.assertEqual(out["filesystem"]["status"], "unavailable")
+        self.assertEqual(out["systemd"]["status"], "read")
+
+    def test_conditional_and_retained_services(self):
+        flags = {"SATELLITE_CALL_TRANSCRIPTION_ENABLED": False, "SATELLITE_VOICEMAIL_TRANSCRIPTION_ENABLED": False,
+                 "VOICE_AGENT_ENABLED": False, "NETHVOICE_HOTEL": False, "historical_postgresql": True}
+        exp = self.api["expected"]
+        self.assertEqual(exp("satellite.service", flags), "inactive")
+        self.assertEqual(exp("satellite-pgsql.service", flags), "active")
+        self.assertEqual(exp("nethvoice-hotel-alarms.timer", flags), "inactive")
+        self.assertEqual(exp("nethcti-server.service", flags), "unknown")
+        self.assertEqual(exp("nethcti-server.service", dict(flags, wizard_complete=True)), "active")
+        self.assertEqual(exp("nethcti-server.service", dict(flags, wizard_complete=False)), "optional")
+        self.assertEqual(exp("satellite-pgsql.service", dict(flags, historical_postgresql=False,
+                             SATELLITE_CALL_SUMMARY_ENABLED=False)), "inactive")
+        self.assertEqual(exp("satellite-pgsql.service", dict(flags, historical_postgresql=False,
+                             SATELLITE_CALL_SUMMARY_ENABLED=True)), "active")
+        legacy = dict(flags, legacy_satellite=True, SATELLITE_CALL_SUMMARY_ENABLED=True)
+        self.assertEqual(exp("satellite-pgsql.service", legacy, "disabled"), "inactive")
+        self.assertEqual(exp("satellite-pgsql.service", legacy, "enabled"), "active")
+
+    def test_feature_defaults_depend_on_release_and_successful_read(self):
+        self.api["read"] = lambda argv, **kwargs: "{}" if "python3" in argv else ""
+        for version, expectation in (("future", "unknown"), ("1.7.7", "inactive")):
+            flags = self.api["nv_features"](dict(USER, version=version))
+            self.assertEqual(self.api["expected"]("satellite.service", flags), expectation)
+        def denied(argv, **kwargs):
+            raise self.api["ReadError"]("denied")
+        self.api["read"] = denied
+        flags = self.api["nv_features"](dict(USER, version="1.7.7"))
+        self.assertEqual(self.api["expected"]("satellite.service", flags), "unknown")
+
+    def test_graphroot_filesystem_utilization(self):
+        with tempfile.TemporaryDirectory() as root:
+            def read(argv, **kwargs):
+                if argv[0] == "findmnt":
+                    self.assertIn(root, argv)
+                    return '{"filesystems":[{"target":"/mnt/custom","source":"/dev/test","fstype":"xfs"}]}'
+                self.assertEqual(argv[:3], USER["prefix"])
+                self.assertIn("{{.Store.GraphRoot}}", argv)
+                return root
+            self.api["read"] = read
+            fs = self.api["storage_evidence"](USER)
+            self.assertEqual(fs["mount"], "/mnt/custom")
+            self.assertGreater(fs["blocks"]["total"], 0)
+            self.assertIn("percent", fs["inodes"])
+
+
+class LogTests(unittest.TestCase):
+    def setUp(self):
+        self.api = load("logs")
+        self.args = dict(PERIOD, unit="freepbx.service")
+        self.api["module_units"] = lambda ctx: ["freepbx.service"]
+        self.ctx = dict(USER, product="nethvoice")
+        mock = patch("pwd.getpwnam")
+        mock.start().return_value.pw_uid = 1234
+        self.addCleanup(mock.stop)
+
+    def test_empty_loki_no_journal(self):
+        def read(argv, **kwargs):
+            self.assertEqual(argv[0], "/usr/local/bin/logcli")
+            self.assertIn('uid="1234"', argv[-1])
+            self.assertIn('unit="freepbx.service"', argv[-1])
+            return ""
+        self.api["read"] = read
+        out = self.api["collect"](self.args, self.ctx)
+        self.assertEqual((out["status"], out["source"]), ("empty", "loki"))
+        self.assertEqual(out["coverage"]["uid"], 1234)
+        self.assertEqual(out["coverage"]["unit_field"], "_SYSTEMD_USER_UNIT")
+        self.assertFalse(out["coverage"]["includes_subuids"])
+        self.assertFalse(out["coverage"]["includes_manager_attributed_events"])
+
+    def test_scoped_journal_counts_first_and_last(self):
+        start, _ = self.api["time_window"](PERIOD)
+        def read(argv, **kwargs):
+            if argv[0] != "journalctl":
+                raise self.api["ReadError"]("timeout")
+            self.assertIn("_UID=1234", argv)
+            self.assertIn("_SYSTEMD_USER_UNIT=freepbx.service", argv)
+            return "\n".join(json.dumps({"_UID": "1234", "_SYSTEMD_USER_UNIT": "freepbx.service",
+                "__REALTIME_TIMESTAMP": str(int(start.timestamp() + n) * 1000000), "MESSAGE": "Too many open files private"})
+                for n in (40, 100))
+        self.api["read"] = read
+        out = self.api["collect"](self.args, self.ctx)
+        self.assertEqual(out["source"], "journal")
+        self.assertEqual(out["loki_failure"], "timeout")
+        self.assertEqual(out["categories"]["file_descriptor_limit"],
+                         {"count": 2, "first": "2026-03-04T10:00:40+00:00", "last": "2026-03-04T10:01:40+00:00"})
+        self.assertNotIn("private", str(out))
+
+    def test_mismatched_unit_or_uid(self):
+        for uid, unit in (("1000", "freepbx.service"), ("1234", "other.service")):
+            def read(argv, **kwargs):
+                if argv[0] != "journalctl":
+                    raise self.api["ReadError"]("read_failed")
+                return json.dumps({"_UID": uid, "_SYSTEMD_USER_UNIT": unit})
+            self.api["read"] = read
+            with self.assertRaisesRegex(self.api["ReadError"], "journal_scope_mismatch"):
+                self.api["collect"](self.args, self.ctx)
+
+    def test_line_and_byte_caps(self):
+        line = json.dumps({"timestamp": PERIOD["from"], "line": "Out of memory"})
+        for count in (500, 501):
+            self.api["read"] = lambda *a, **k: "\n".join([line] * count)
+            out = self.api["collect"](self.args, self.ctx)
+            self.assertEqual(out["truncated"], count > 500)
+            self.assertEqual(out["categories"]["out_of_memory"]["count"], 500)
+        def read(argv, **kwargs):
+            if "--limit=501" in argv:
+                raise self.api["ReadError"]("output_limit")
+            return line
+        self.api["read"] = read
+        self.assertEqual(self.api["collect"](self.args, self.ctx)["status"], "capped")
+
+    def test_failed_fallback(self):
+        def read(argv, **kwargs):
+            raise self.api["ReadError"]("denied" if argv[0] == "journalctl" else "read_failed")
+        self.api["read"] = read
+        with self.assertRaisesRegex(self.api["ReadError"], "denied"):
+            self.api["collect"](self.args, self.ctx)
+
+    def test_asterisk_fixed_scoped_source(self):
+        def read(argv, **kwargs):
+            self.assertEqual(argv[:3], self.ctx["prefix"])
+            if "printenv" in argv:
+                return "Europe/Rome"
+            self.assertIn("freepbx", argv)
+            return "capped\n[2026-03-04 11:15:00] No translator path exists\n[2026-03-04 11:50:00] ordinary"
+        self.api["read"] = read
+        out = self.api["collect"](dict(self.args, source="asterisk_full"), self.ctx)
+        self.assertEqual(out["categories"]["media_negotiation"]["first"], "2026-03-04T10:15:00+00:00")
+        self.assertEqual(out["status"], "capped")
+
+    def test_unscoped_unit_and_invalid_window(self):
+        for args in (dict(self.args, unit="unrelated.service"), dict(self.args, to="2026-03-06T11:00:00Z")):
+            with self.assertRaises(self.api["ReadError"]):
+                self.api["collect"](args, self.ctx)
+
+
+if __name__ == "__main__":
+    unittest.main()
