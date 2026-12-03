@@ -22,13 +22,15 @@ $p = json_decode(base64_decode('__INPUT__'), true);
 $id = $p['linkedid'] ?? null;
 $result = [];
 if ($id === null) {
+    // Pin discovery to a single MariaDB snapshot, including the primary-key bounds.
+    $cdrdb->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     $ids = [];
     // Channel starts identify call attempts before a CDR leg has been finalized.
     foreach ([
         'cdr' => "SELECT DISTINCT BINARY linkedid AS call_id FROM cdr WHERE calldate >= ? AND calldate < ?
             AND (BINARY cnum = ? OR ((cnum = '' OR cnum IS NULL) AND BINARY src = ?))
             AND dst = ? AND BINARY dst = ? AND LENGTH(linkedid) > 0 LIMIT 2",
-        'cel' => "SELECT DISTINCT BINARY linkedid AS call_id FROM cel WHERE eventtime >= ? AND eventtime < ?
+        'cel' => "SELECT DISTINCT BINARY linkedid AS call_id FROM cel FORCE INDEX (PRIMARY) WHERE id BETWEEN ? AND ? AND eventtime >= ? AND eventtime < ?
             AND eventtype = 'CHAN_START' AND BINARY cid_num = ? AND BINARY exten = ? AND LENGTH(linkedid) > 0 LIMIT 2",
     ] as $source => $sql) {
         $args = [$p['from'], $p['to'], $p['caller'], $p['callee']];
@@ -36,8 +38,19 @@ if ($id === null) {
             $args = [$p['from'], $p['to'], $p['caller'], $p['caller'], $p['callee'], $p['callee']];
         }
         try {
+            $coverage = 'read';
+            if ($source === 'cel') {
+                // The shipped CEL schema has no eventtime index. Probe at most 4096 primary keys.
+                $bounds = rows('SELECT MIN(id) AS oldest, MAX(id) AS newest FROM cel FORCE INDEX (PRIMARY)', [])[0];
+                $high = (int) $bounds['newest'];
+                $low = $high - 4095;
+                if ($bounds['oldest'] !== null && (int) $bounds['oldest'] < $low) {
+                    $coverage = 'limited';
+                }
+                array_unshift($args, $low, $high);
+            }
             $found = rows($sql, $args);
-            $result['discovery'][$source] = 'read';
+            $result['discovery'][$source] = $coverage;
             foreach ($found as $row) {
                 if (!in_array($row['call_id'], $ids, true)) {
                     $ids[] = $row['call_id'];
@@ -47,15 +60,19 @@ if ($id === null) {
             $result['discovery'][$source] = 'unavailable';
         }
     }
-    if (!in_array('read', $result['discovery'], true)) {
+    if ($result['discovery']['cdr'] === 'unavailable' && $result['discovery']['cel'] === 'unavailable') {
         exit(1);
     }
+    $partial = $result['discovery']['cdr'] !== 'read' || $result['discovery']['cel'] !== 'read';
     if (count($ids) !== 1) {
-        $result['status'] = $ids ? 'ambiguous' : (in_array('unavailable', $result['discovery'], true) ? 'partial_no_match' : 'no_match');
+        $result['status'] = $ids ? 'ambiguous' : ($partial ? 'partial_no_match' : 'no_match');
         echo json_encode($result);
         exit;
     }
     $id = $ids[0];
+    if ($partial) {
+        $result['status'] = 'partial_match';
+    }
 }
 foreach ([
     'cdr' => 'SELECT uniqueid, calldate, disposition, duration, billsec FROM cdr
@@ -78,12 +95,14 @@ EVENTS = set('CHAN_START CHAN_END ANSWER HANGUP APP_START APP_END BRIDGE_ENTER B
 
 
 def project_call(data):
-    coverage = {k: v for k, v in data.get('discovery', {}).items() if k in ('cdr', 'cel') and v in ('read', 'unavailable')}
+    coverage = {k: v for k, v in data.get('discovery', {}).items() if k in ('cdr', 'cel') and v in ('read', 'limited', 'unavailable')}
     result = {'source': 'cdr_cel'}
     if coverage:
         result['discovery'] = coverage
     if data.get('status') in ('no_match', 'partial_no_match', 'ambiguous'):
         return dict(result, status=data['status'])
+    if data.get('status') == 'partial_match':
+        result['status'] = 'partial_match'
     if all(data.get(s) is None for s in ('cdr', 'cel')):
         raise ReadError('call_records_unavailable')
     result['timestamp_basis'] = 'pbx_local'

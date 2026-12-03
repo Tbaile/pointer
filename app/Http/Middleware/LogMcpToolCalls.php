@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Events\McpToolCalled;
+use App\Mcp\Tools\NethServer\AsteriskCli;
 use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
@@ -35,11 +36,17 @@ class LogMcpToolCalls
         $tool = $request->json('params.name');
         $arguments = $request->json('params.arguments');
         // Failed validation can also carry phone numbers, linked IDs or dialplan selectors.
-        $dialplan = $tool === 'asterisk-cli' && is_array($arguments)
-            && (($arguments['command'] ?? null) === 'dialplan show' || array_key_exists('context', $arguments) || array_key_exists('extension', $arguments));
-        if ($tool === 'nethvoice-call-attempt' || $dialplan) {
-            $sos = is_array($arguments) ? ($arguments['sos_id'] ?? null) : null;
+        if (in_array($tool, ['asterisk-cli', 'nethvoice-call-attempt'], true)) {
+            $sos = $arguments['sos_id'] ?? null;
+            $command = $arguments['command'] ?? null;
+            $module = $arguments['module'] ?? null;
             $arguments = is_string($sos) && Str::isUuid($sos) ? ['sos_id' => $sos] : [];
+            if ($tool === 'asterisk-cli' && in_array($command, AsteriskCli::FIXED_COMMANDS, true)) {
+                $arguments['command'] = $command;
+                if (is_string($module) && preg_match('/^nethvoice[0-9]{1,14}$/D', $module)) {
+                    $arguments['module'] = $module;
+                }
+            }
         }
 
         McpToolCalled::dispatch(

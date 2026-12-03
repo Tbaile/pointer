@@ -91,22 +91,44 @@ def read(argv, limit=65536, timeout=5, stdin=None, expected_failure=None):
                 stream.close()
 
 
+# Use Core's own Python environment. Read-only replica access must also work
+# when the rootful Podman store cannot initialize to exec the redis container.
+REPLICA_READ = """import agent, json, sys
+rdb = agent.redis_connect(use_replica=True)
+reads = {'HGET': rdb.hget, 'HGETALL': rdb.hgetall, 'SMEMBERS': rdb.smembers}
+value = reads[sys.argv[1]](*sys.argv[2:])
+print(json.dumps(sorted(value) if isinstance(value, set) else value))
+"""
+
+
+def replica(*args, limit=4096):
+    raw = read(['/usr/local/agent/pyenv/bin/python3', '-I', '-c', REPLICA_READ, *args], limit=limit)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ReadError('invalid_inventory')
+
+
 def module_context(module):
-    inventory = json.loads(read(['api-cli', 'run', 'cluster/list-installed-modules'], limit=524288, timeout=10))
-    records = [row for group in inventory.values() for row in group]
-    matches = [row for row in records if row.get('id') == module]
-    if len(matches) != 1:
-        raise ReadError('unknown_module')
     with open('/var/lib/nethserver/node/state/agent.env', encoding='utf-8') as env:
         node = re.search(r'^AGENT_ID=node/(\d+)$', env.read(65536), re.M)
-    row = matches[0]
-    if not node or node[1] != str(row['node']):
+    location = replica('HGET', 'cluster/module_node', module)
+    if location is None:
+        raise ReadError('unknown_module')
+    if not node or node[1] != location:
         raise ReadError('module_not_local')
-    if not isinstance(row['flags'], list):
+    key = 'module/' + module
+    flags = replica('SMEMBERS', key + '/flags')
+    if not isinstance(flags, list) or len({'rootless', 'rootfull'}.intersection(flags)) != 1:
         raise ReadError('unknown_context')
-    rootless = 'rootless' in row['flags']
-    return dict(module=module, node=node[1], version=row['version'], product=row['module'],
-                rootless=rootless, inventory=records, prefix=['runagent', '-m', module] if rootless else [])
+    rootless = 'rootless' in flags
+    image = replica('HGET', key + '/environment', 'IMAGE_URL')
+    # cluster.modules.list_installed takes the product and version from IMAGE_URL.
+    tag = re.fullmatch(r'.+/([a-z0-9._-]+):([a-zA-Z0-9_.-]+)', image or '')
+    if not tag:
+        raise ReadError('unknown_module_image')
+    return dict(module=module, node=location, version=tag[2], product=tag[1], rootless=rootless,
+                prefix=['runagent', '-m', module] if rootless else [])
 
 
 def run_diagnostic(source, params):

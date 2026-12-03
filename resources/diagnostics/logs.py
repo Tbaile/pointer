@@ -152,12 +152,13 @@ def full_log(ctx, start, end):
             continue
         try:
             local = datetime.datetime.fromisoformat(m[1]).replace(tzinfo=zone)
-            if local.replace(fold=1).utcoffset() != local.replace(fold=0).utcoffset():
-                raise ReadError("ambiguous_full_log_timestamp")
             when = local.astimezone(UTC)
+            other = local.replace(fold=1).astimezone(UTC)
         except ValueError:
             raise ReadError("unsupported_full_log_timestamp")
         dated += 1
+        if when != other and (start <= when <= end or start <= other <= end):
+            raise ReadError("ambiguous_full_log_timestamp")
         if start <= when <= end:
             rows.append((when, line[m.end():]))
             if len(rows) > LINE_LIMIT:

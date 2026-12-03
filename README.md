@@ -109,7 +109,11 @@ Use `ns8-log-summary` for error categories in one module unit and incident
 window. The explicit `asterisk_full` source reads the local FreePBX full log.
 For a particular call, `nethvoice-call-attempt` accepts its linked ID or an exact
 number pair and a timezone-qualified window of at most 15 minutes. CDR and CEL
-have independent coverage and truncation flags. For the currently loaded route,
+have independent coverage and truncation flags. Number-pair discovery checks
+the latest 4,096 CEL primary keys. When older events exist, CEL discovery is
+reported as `limited`. A `partial_match` identifies one candidate when another
+call could fall outside discovery coverage. A linked ID can retrieve older events directly.
+For the currently loaded route,
 use `asterisk-cli` with `command="dialplan show"`, `context`, and an optional
 `extension`. Its output describes the loaded priorities at observation time.
 

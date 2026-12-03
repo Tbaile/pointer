@@ -1,5 +1,7 @@
 """Use synthetic command results at the same collector boundary as Pointer."""
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +18,21 @@ def load(name):
     for src in ("common", "units", name):
         exec(compile((SCRIPTS / (src + ".py")).read_text(), src, "exec"), env)
     return env
+
+
+def rootless_units(argv, **kwargs):
+    if argv[:3] != USER["prefix"]:
+        raise AssertionError(argv)
+    if argv[3] == "python3":
+        return "ordinary.service\nhermes@.service\nunused@.timer"
+    if argv[3:5] != ["systemctl", "--user"] or "hermes@?*.service" not in argv:
+        raise AssertionError(argv)
+    if "list-unit-files" in argv and "agent.service" in argv:
+        return "agent.service enabled\nhermes@stopped.service enabled\nhermes@.service disabled"
+    if "list-units" in argv:
+        return ("hermes@east.service loaded active running\n"
+                "other@east.service loaded active running\nhermes@east.timer loaded active waiting")
+    raise AssertionError(argv)
 
 
 class RuntimeTests(unittest.TestCase):
@@ -51,6 +68,31 @@ NRestarts=4
         rows = self.api["unit_evidence"](USER)["units"]
         self.assertEqual([u["assessment"] for u in rows], ["scheduled_idle", "observed", "restart_loop"])
         self.assertEqual(rows[0]["timers"], {"job.timer": "active"})
+
+    def test_rootless_show_receives_concrete_units_and_core_agent(self):
+        names = ["agent.service", "hermes@east.service", "hermes@stopped.service", "ordinary.service"]
+        def read(argv, **kwargs):
+            if "show" not in argv:
+                return rootless_units(argv)
+            self.assertEqual(argv[:5], USER["prefix"] + ["systemctl", "--user"])
+            self.assertEqual(argv[argv.index("--") + 1:], names)
+            return "\n\n".join(f"Id={name}\nLoadState=loaded\nActiveState=" +
+                               ("failed" if name == "agent.service" else "active") for name in names)
+        self.api["read"] = read
+        rows = self.api["unit_evidence"](USER)["units"]
+        self.assertEqual([r["name"] for r in rows], names)
+        self.assertEqual(rows[0]["assessment"], "failed")
+
+    def test_agent_only_module_without_packaged_unit_directory(self):
+        with tempfile.TemporaryDirectory() as install_dir:
+            def read(argv, **kwargs):
+                if "python3" in argv:
+                    return subprocess.check_output(argv[3:], env=dict(os.environ, AGENT_INSTALL_DIR=install_dir), text=True)
+                self.assertIn("list-unit-files", argv)
+                self.assertIn("agent.service", argv)
+                return "basic.target static\nagent.service enabled"
+            self.api["read"] = read
+            self.assertEqual(self.api["module_units"](USER), ["agent.service"])
 
     def test_rootful_isolation_and_oom(self):
         def read(argv, **kwargs):
@@ -107,6 +149,19 @@ NRestarts=4
         flags = self.api["nv_features"](dict(USER, version="1.7.7"))
         self.assertEqual(self.api["expected"]("satellite.service", flags), "unknown")
 
+    def test_wizard_reads_configured_mariadb_tcp_endpoint(self):
+        def read(argv, **kwargs):
+            if "python3" in argv:
+                return "{}"
+            self.assertEqual(argv[:-1], USER["prefix"] + ["podman", "exec", "mariadb", "sh", "-c"])
+            self.assertIn("--protocol=TCP", argv[-1])
+            self.assertIn('-h 127.0.0.1 -P "$NETHVOICE_MARIADB_PORT" -u "$AMPDBUSER"', argv[-1])
+            return "10\n"
+        self.api["read"] = read
+        flags = self.api["nv_features"](dict(USER, version="1.7.7"))
+        for unit in ("nethcti-server.service", "nethcti-middleware.service"):
+            self.assertEqual(self.api["expected"](unit, flags), "active")
+
     def test_graphroot_filesystem_utilization(self):
         with tempfile.TemporaryDirectory() as root:
             def read(argv, **kwargs):
@@ -132,6 +187,24 @@ class LogTests(unittest.TestCase):
         mock = patch("pwd.getpwnam")
         mock.start().return_value.pw_uid = 1234
         self.addCleanup(mock.stop)
+
+    def test_scoped_agent_and_instantiated_unit_logs(self):
+        api = load("logs")
+        for unit in ("agent.service", "hermes@east.service", "hermes@stopped.service"):
+            def read(argv, **kwargs):
+                if argv[0] == "/usr/local/bin/logcli":
+                    raise api["ReadError"]("unavailable")
+                if argv[0] == "journalctl":
+                    self.assertIn("_SYSTEMD_USER_UNIT=" + unit, argv)
+                    self.assertIn("_UID=1234", argv)
+                    return ""
+                return rootless_units(argv)
+            api["read"] = read
+            result = api["collect"](dict(self.args, unit=unit), self.ctx)
+            self.assertEqual((result["source"], result["status"]), ("journal", "empty"))
+        for unit in ("hermes@.service", "hermes@unknown.service", "other@east.service", "hermes@east.timer"):
+            with self.assertRaisesRegex(api["ReadError"], "unscoped_unit"):
+                api["collect"](dict(self.args, unit=unit), self.ctx)
 
     def test_empty_loki_no_journal(self):
         def read(argv, **kwargs):
@@ -207,6 +280,22 @@ class LogTests(unittest.TestCase):
         out = self.api["collect"](dict(self.args, source="asterisk_full"), self.ctx)
         self.assertEqual(out["categories"]["media_negotiation"]["first"], "2026-03-04T10:15:00+00:00")
         self.assertEqual(out["status"], "capped")
+
+    def test_dst_fold_affects_only_matching_full_log_windows(self):
+        args = dict(self.args, source="asterisk_full")
+        def read(argv, **kwargs):
+            if "printenv" in argv:
+                return "Europe/Rome"
+            return ("complete\n[2026-10-25 02:30:00] Out of memory\n"
+                    "[2026-10-26 10:30:00] No translator path exists")
+        self.api["read"] = read
+        result = self.api["collect"](dict(args, **{"from": "2026-10-26T09:00:00Z", "to": "2026-10-26T10:00:00Z"}), self.ctx)
+        self.assertEqual(result["status"], "read")
+        self.assertEqual(set(result["categories"]), {"media_negotiation"})
+        for hour in ("00", "01"):
+            window = {"from": f"2026-10-25T{hour}:25:00Z", "to": f"2026-10-25T{hour}:35:00Z"}
+            with self.assertRaisesRegex(self.api["ReadError"], "ambiguous_full_log_timestamp"):
+                self.api["collect"](dict(args, **window), self.ctx)
 
     def test_unscoped_unit_and_invalid_window(self):
         for args in (dict(self.args, unit="unrelated.service"), dict(self.args, to="2026-03-06T11:00:00Z")):

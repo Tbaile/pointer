@@ -40,7 +40,9 @@ print(json.dumps(values))
     flags["legacy_satellite"] = ctx["version"] == "1.7.7"
     try:
         wizard = read(ctx["prefix"] + ["podman", "exec", "mariadb", "sh", "-c",
-                      'MYSQL_PWD="$AMPDBPASS" exec mariadb --connect-timeout=2 -u "$AMPDBUSER" -BN asterisk -e "SELECT step FROM rest_wizard LIMIT 2"'])
+                      'MYSQL_PWD="$AMPDBPASS" exec mariadb --protocol=TCP --connect-timeout=2 '
+                      '-h 127.0.0.1 -P "$NETHVOICE_MARIADB_PORT" -u "$AMPDBUSER" '
+                      '-BN asterisk -e "SELECT step FROM rest_wizard LIMIT 2"'])
         flags["wizard_complete"] = int(wizard.strip()) >= 10 if wizard.strip().isdigit() else None
     except ReadError:
         pass

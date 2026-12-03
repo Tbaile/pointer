@@ -1,10 +1,12 @@
 <?php
 
+use App\Contracts\RemoteExecutor;
 use App\Enums\Role;
 use App\Models\McpToolCall;
 use App\Models\User;
 use Laravel\Passport\Client;
 use Laravel\Passport\Passport;
+use Tests\Fakes\FakeRemoteExecutor;
 
 use function Pest\Laravel\postJson;
 
@@ -86,4 +88,20 @@ test('sensitive selectors are excluded from failed diagnostic audits', function 
 })->with([
     ['nethvoice-call-attempt', ['caller' => '5550000', 'linkedid' => '123.45']],
     ['asterisk-cli', ['command' => 'dialplan show', 'extension' => '5550000']],
+    ['asterisk-cli', ['command' => 'dialplan show 12345@from-internal']],
+    ['asterisk-cli', ['command' => 'unrecognized 12345']],
+    ['asterisk-cli', ['command' => ['dialplan show 12345@from-internal']]],
 ]);
+
+test('audit keeps only known fields for fixed Asterisk reads', function () {
+    app()->instance(RemoteExecutor::class, new FakeRemoteExecutor('System uptime: 1 hour'));
+    Passport::actingAs(User::factory()->role(Role::Technician)->create(), guard: 'passport');
+    $safe = ['sos_id' => 'aa000000-0000-4000-8000-000000000001', 'module' => 'nethvoice1', 'command' => 'core show uptime'];
+    postJson('/mcp/pointer', [
+        'jsonrpc' => '2.0',
+        'id' => 1,
+        'method' => 'tools/call',
+        'params' => ['name' => 'asterisk-cli', 'arguments' => [...$safe, 'unexpected' => '5550000']],
+    ])->assertOk();
+    expect(McpToolCall::sole()->arguments)->toEqual($safe);
+});

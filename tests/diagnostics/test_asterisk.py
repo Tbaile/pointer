@@ -79,6 +79,14 @@ class CallTests(unittest.TestCase):
             self.project(dict(cdr=None, cel=None))
         self.assertEqual(self.project({'status': 'ambiguous'})['status'], 'ambiguous')
 
+    def test_limited_discovery_remains_visible_with_or_without_a_match(self):
+        coverage = {'cdr': 'read', 'cel': 'limited'}
+        match = self.project(dict(discovery=coverage, status='partial_match', cdr=[self.row], cel=[]))
+        self.assertEqual(match['discovery'], coverage)
+        self.assertEqual(match['status'], 'partial_match')
+        absent = self.project(dict(discovery=coverage, status='partial_no_match'))
+        self.assertEqual(absent, dict(source='cdr_cel', discovery=coverage, status='partial_no_match'))
+
     def test_time_window_conversion_and_scope(self):
         seen = []
         def read(argv, **kwargs):

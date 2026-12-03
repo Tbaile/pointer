@@ -36,8 +36,7 @@ use Throwable;
     DESCRIPTION)]
 class AsteriskCli extends Tool
 {
-    private const array COMMANDS = [
-        'dialplan show',
+    public const array FIXED_COMMANDS = [
         'core show channels count',
         'core show uptime',
         'core show version',
@@ -45,6 +44,8 @@ class AsteriskCli extends Tool
         'pjsip list endpoints',
         'pjsip list contacts',
     ];
+
+    private const array COMMANDS = ['dialplan show', ...self::FIXED_COMMANDS];
 
     /**
      * Pattern capturing the state or status of each line, for the commands returned as counts.
