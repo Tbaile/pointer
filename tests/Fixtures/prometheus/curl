@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["CURL_RECORD"], "a") as record:
+    print(json.dumps({"args": args, "stdin": sys.stdin.read()}), file=record)
+
+if os.environ["CURL_EXIT"] != "0":
+    sys.exit(int(os.environ["CURL_EXIT"]))
+
+sys.stdout.write(os.environ["CURL_BODY"])
+for flag in ("-w", "--write-out"):
+    if flag in args:
+        template = args[args.index(flag) + 1]
+        status = os.environ["CURL_STATUS"]
+        sys.stdout.write(template.replace(r"\n", "\n").replace("%{http_code}", status).replace("%{response_code}", status))

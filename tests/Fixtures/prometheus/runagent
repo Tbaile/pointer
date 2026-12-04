@@ -1,0 +1,5 @@
+#!/bin/sh
+[ "$1" = -m ] && [ "$2" = metrics1 ] || exit 1
+shift 2
+cd "$AGENT_STATE_DIR" || exit 1
+exec "$@"
