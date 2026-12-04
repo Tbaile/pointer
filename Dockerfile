@@ -18,7 +18,11 @@ WORKDIR /app
 
 EXPOSE 80 443 443/udp
 
-FROM base AS dev
+FROM base AS test-base
+
+RUN apk add --no-cache python3
+
+FROM test-base AS dev
 
 RUN cp "$PHP_INI_DIR/php.ini-development" "$PHP_INI_DIR/php.ini"
 
@@ -73,7 +77,7 @@ COPY --from=vendor /app/vendor vendor
 
 RUN npm run build
 
-FROM base AS ci
+FROM test-base AS ci
 
 COPY --link --from=composer:2.11.3@sha256:5b2137f112f939a92788ceb5e55f54859d9dbf467a44037cf7760bdda949f365 /usr/bin/composer /usr/bin/composer
 

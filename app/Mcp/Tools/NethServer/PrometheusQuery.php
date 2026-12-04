@@ -63,30 +63,35 @@ class PrometheusQuery extends Tool
         ]);
 
         try {
-            $output = $this->executor->run($validated['sos_id'], $this->buildCommand($validated))->throw()->output;
+            $marker = '__POINTER_HTTP_'.bin2hex(random_bytes(8)).'__';
+            $output = $this->executor->run($validated['sos_id'], $this->buildCommand($validated, $marker))->throw()->output;
         } catch (Throwable $exception) {
             return Response::error($exception->getMessage());
         }
 
-        $decoded = json_decode($output, true);
-
-        if (! is_array($decoded)) {
-            return Response::error('Prometheus did not return a JSON object, the response may exceed the output cap: narrow the query.');
+        if (! preg_match("/\n{$marker}([0-9]{3})\\z/", $output, $trailer)) {
+            return Response::error('Prometheus response is incomplete or exceeds the output cap. Narrow the query.');
         }
 
-        if (($decoded['status'] ?? null) !== 'success') {
-            return Response::error((string) ($decoded['error'] ?? 'Prometheus returned an error.'));
+        $status = $trailer[1];
+        if ($status === '401' || $status === '403') {
+            return Response::error("Prometheus authentication failed (HTTP {$status}). Check the Metrics module credentials.");
+        }
+
+        $decoded = json_decode(substr($output, 0, -strlen($trailer[0])), true);
+        if (! str_starts_with($status, '2') || ($decoded['status'] ?? null) !== 'success') {
+            $message = $decoded['error'] ?? null;
+
+            return Response::error(is_string($message) ? $message : "Prometheus returned an invalid response (HTTP {$status}).");
         }
 
         return Response::structured($decoded);
     }
 
     /**
-     * The API sits under the module's PROMETHEUS_PATH, so the URL is expanded inside the module environment.
-     *
      * @param  array<string, string>  $input
      */
-    private function buildCommand(array $input): string
+    private function buildCommand(array $input, string $marker): string
     {
         $path = match ($input['endpoint']) {
             'label_values' => 'label/'.$input['label'].'/values',
@@ -103,13 +108,52 @@ class PrometheusQuery extends Tool
             'step' => $input['step'] ?? null,
         ], fn (?string $value): bool => $value !== null);
 
-        $curl = 'curl -sS -G --max-time 20 "http://127.0.0.1:9091/${PROMETHEUS_PATH:+$PROMETHEUS_PATH/}api/v1/'.$path.'"';
+        // runagent starts in the module state directory. Only curl's stdin carries the Basic header.
+        $script = <<<'PYTHON'
+        import base64
+        import json
+        import os
+        import stat
+        import subprocess
+        import sys
 
+        url = "http://127.0.0.1:9091/"
+        curl = ["curl", "-q", "-gsS", "-G", "--noproxy", "*", "--max-time", "20"]
+        config = b""
+        try:
+            os.lstat("basic_auth.json")
+        except FileNotFoundError:
+            prefix = os.environ.get("PROMETHEUS_PATH", "").strip("/")
+            if prefix:
+                url += prefix + "/"
+        except OSError:
+            sys.exit("Cannot read Metrics basic_auth.json.")
+        else:
+            try:
+                if not stat.S_ISREG(os.stat("basic_auth.json").st_mode):
+                    raise ValueError()
+                with open("basic_auth.json", encoding="utf-8") as source:
+                    auth = json.load(source)
+                username, password = auth["username"], auth["password"]
+                if not all(isinstance(value, str) and value for value in (username, password)):
+                    raise ValueError()
+                token = base64.b64encode((username + ":" + password).encode())
+                config = b'header = "Authorization: Basic ' + token + b'"\n'
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                sys.exit("Invalid or unreadable Metrics basic_auth.json.")
+            curl += ["--config", "-"]
+
+        result = subprocess.run(curl + [url + "api/v1/" + sys.argv[1]] + sys.argv[2:], input=config, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            sys.exit("Prometheus transport failed (curl exit %d)." % result.returncode)
+        PYTHON;
+
+        $arguments = [$path, '--write-out', "\n{$marker}%{http_code}"];
         foreach ($parameters as $name => $value) {
-            $curl .= ' --data-urlencode '.escapeshellarg("{$name}={$value}");
+            array_push($arguments, '--data-urlencode', "{$name}={$value}");
         }
 
-        return 'runagent -m '.escapeshellarg($input['module']).' sh -c '.escapeshellarg($curl);
+        return 'runagent -m '.escapeshellarg($input['module']).' python3 -I -c '.escapeshellarg($script).' '.implode(' ', array_map(escapeshellarg(...), $arguments));
     }
 
     /**
