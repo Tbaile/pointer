@@ -26,6 +26,7 @@ yarn-error.log
 /.vscode
 /.zed
 /.claude
+/.agents
 CLAUDE.md
 AGENTS.md
 .vitest/

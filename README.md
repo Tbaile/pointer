@@ -94,6 +94,23 @@ The tests run on their own `pointer_testing` database, so the development data i
 
 CI runs Pint, PHPStan, Prettier and Pest on every push and pull request against `main`.
 
+## Laravel Boost for coding agents
+
+The project is set up for [Laravel Boost](https://laravel.com/docs/boost). `boost.json` is committed, but the guidelines
+(`AGENTS.md`, `CLAUDE.md`) and the skills it generates are not, so every checkout has to generate them. If you're an
+agent working on this repo, do the following before anything else.
+
+With the containers up, generate guidelines and skills for the agents listed in `boost.json` (Claude Code and Codex):
+
+```bash
+docker compose exec app php artisan boost:update
+```
+
+The `laravel-boost` MCP server runs in the `app` container too, through `docker compose exec app php artisan boost:mcp`.
+Claude Code picks it up from `.mcp.json` and Codex from `.codex/config.toml`. For any other agent, follow
+[Set Up Your Agents](https://laravel.com/docs/boost#set-up-your-agents) and swap `php artisan boost:mcp` for the
+container command.
+
 ## License
 
 AGPL-3.0-or-later.
