@@ -70,8 +70,12 @@ class PrometheusQuery extends Tool
 
         $decoded = json_decode($output, true);
 
-        if (! is_array($decoded)) {
+        if (! is_array($decoded) && str_starts_with($output, '{')) {
             return Response::error('Prometheus did not return a JSON object, the response may exceed the output cap: narrow the query.');
+        }
+
+        if (! is_array($decoded)) {
+            return Response::error('Prometheus did not return JSON: '.trim($output));
         }
 
         if (($decoded['status'] ?? null) !== 'success') {
@@ -82,7 +86,8 @@ class PrometheusQuery extends Tool
     }
 
     /**
-     * The API sits under the module's PROMETHEUS_PATH, so the URL is expanded inside the module environment.
+     * Metrics from 1.7.2 wants the basic_auth.json credentials, passed on curl's stdin to keep them out of argv; older ones serve the API anonymously under PROMETHEUS_PATH.
+     * `-q` skips ~/.curlrc and `--noproxy` any proxy env, either could expose the Authorization header.
      *
      * @param  array<string, string>  $input
      */
@@ -103,7 +108,9 @@ class PrometheusQuery extends Tool
             'step' => $input['step'] ?? null,
         ], fn (?string $value): bool => $value !== null);
 
-        $curl = 'curl -sS -G --max-time 20 "http://127.0.0.1:9091/${PROMETHEUS_PATH:+$PROMETHEUS_PATH/}api/v1/'.$path.'"';
+        $credentials = 'python3 -c '.escapeshellarg('import json; c = json.load(open("basic_auth.json")); print("user = \"" + c["username"] + ":" + c["password"] + "\"")');
+
+        $curl = '{ [ -f basic_auth.json ] && '.$credentials.'; } | curl -q -sS -G --noproxy "*" -K - --max-time 20 "http://127.0.0.1:9091/${PROMETHEUS_PATH:+$PROMETHEUS_PATH/}api/v1/'.$path.'"';
 
         foreach ($parameters as $name => $value) {
             $curl .= ' --data-urlencode '.escapeshellarg("{$name}={$value}");

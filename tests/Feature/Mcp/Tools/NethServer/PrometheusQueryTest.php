@@ -29,7 +29,7 @@ test('it runs an instant query in the module and returns the response as structu
         'data' => ['resultType' => 'vector', 'result' => [['metric' => ['__name__' => 'node_load1', 'node' => '1'], 'value' => [1793702746.536, '0.21']]]],
     ]);
     expect($executor->calledWithMachineUuid)->toBe('a1b2c3d4-0000-0000-0000-000000000000');
-    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c 'curl -sS -G --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/query\" --data-urlencode '\\''query=node_load1'\\'''");
+    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c '{ [ -f basic_auth.json ] && python3 -c '\\''import json; c = json.load(open(\"basic_auth.json\")); print(\"user = \\\"\" + c[\"username\"] + \":\" + c[\"password\"] + \"\\\"\")'\\''; } | curl -q -sS -G --noproxy \"*\" -K - --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/query\" --data-urlencode '\\''query=node_load1'\\'''");
 });
 
 test('it passes the range parameters to a range query', function () {
@@ -37,7 +37,7 @@ test('it passes the range parameters to a range query', function () {
 
     prometheusQuery($executor, ['endpoint' => 'query_range', 'query' => 'node_procs_blocked', 'start' => '2026-10-07T08:00:00Z', 'end' => '2026-10-07T09:00:00Z', 'step' => '60']);
 
-    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c 'curl -sS -G --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/query_range\" --data-urlencode '\\''query=node_procs_blocked'\\'' --data-urlencode '\\''start=2026-10-07T08:00:00Z'\\'' --data-urlencode '\\''end=2026-10-07T09:00:00Z'\\'' --data-urlencode '\\''step=60'\\'''");
+    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c '{ [ -f basic_auth.json ] && python3 -c '\\''import json; c = json.load(open(\"basic_auth.json\")); print(\"user = \\\"\" + c[\"username\"] + \":\" + c[\"password\"] + \"\\\"\")'\\''; } | curl -q -sS -G --noproxy \"*\" -K - --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/query_range\" --data-urlencode '\\''query=node_procs_blocked'\\'' --data-urlencode '\\''start=2026-10-07T08:00:00Z'\\'' --data-urlencode '\\''end=2026-10-07T09:00:00Z'\\'' --data-urlencode '\\''step=60'\\'''");
 });
 
 test('it lists the values of a label narrowed by a selector', function () {
@@ -45,7 +45,7 @@ test('it lists the values of a label narrowed by a selector', function () {
 
     prometheusQuery($executor, ['endpoint' => 'label_values', 'label' => 'node', 'query' => 'node_load1']);
 
-    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c 'curl -sS -G --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/label/node/values\" --data-urlencode '\\''match[]=node_load1'\\'''");
+    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c '{ [ -f basic_auth.json ] && python3 -c '\\''import json; c = json.load(open(\"basic_auth.json\")); print(\"user = \\\"\" + c[\"username\"] + \":\" + c[\"password\"] + \"\\\"\")'\\''; } | curl -q -sS -G --noproxy \"*\" -K - --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/label/node/values\" --data-urlencode '\\''match[]=node_load1'\\'''");
 });
 
 test('it escapes a query that tries to break out of the shell', function () {
@@ -53,7 +53,7 @@ test('it escapes a query that tries to break out of the shell', function () {
 
     prometheusQuery($executor, ['endpoint' => 'series', 'query' => "up'; reboot; '"]);
 
-    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c 'curl -sS -G --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/series\" --data-urlencode '\\''match[]=up'\\''\\'\\'''\\''; reboot; '\\''\\'\\'''\\'''\\'''");
+    expect($executor->calledWithCommand)->toBe("runagent -m 'metrics1' sh -c '{ [ -f basic_auth.json ] && python3 -c '\\''import json; c = json.load(open(\"basic_auth.json\")); print(\"user = \\\"\" + c[\"username\"] + \":\" + c[\"password\"] + \"\\\"\")'\\''; } | curl -q -sS -G --noproxy \"*\" -K - --max-time 20 \"http://127.0.0.1:9091/\${PROMETHEUS_PATH:+\$PROMETHEUS_PATH/}api/v1/series\" --data-urlencode '\\''match[]=up'\\''\\'\\'''\\''; reboot; '\\''\\'\\'''\\'''\\'''");
 });
 
 test('it rejects a module that is not a plain id', function () {
@@ -116,4 +116,12 @@ test('it reports a truncated response as an error', function () {
     expect($result)->toBeInstanceOf(Response::class);
     expect($result->isError())->toBeTrue();
     expect((string) $result->content())->toBe('Prometheus did not return a JSON object, the response may exceed the output cap: narrow the query.');
+});
+
+test('it reports a response that is not JSON with its body', function () {
+    $result = prometheusQuery(new FakeRemoteExecutor("Unauthorized\n"), ['endpoint' => 'query', 'query' => 'up']);
+
+    expect($result)->toBeInstanceOf(Response::class);
+    expect($result->isError())->toBeTrue();
+    expect((string) $result->content())->toBe('Prometheus did not return JSON: Unauthorized');
 });
