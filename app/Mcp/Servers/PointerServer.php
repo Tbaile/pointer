@@ -38,6 +38,10 @@ use App\Mcp\Tools\NethServer\ListModules;
 use App\Mcp\Tools\NethServer\ModuleAction;
 use App\Mcp\Tools\NethServer\ModuleContainers;
 use App\Mcp\Tools\NethServer\ModuleEnvironment;
+use App\Mcp\Tools\NethServer\NethvoiceCallAttempt;
+use App\Mcp\Tools\NethServer\NethvoiceSignalingPath;
+use App\Mcp\Tools\NethServer\Ns8LogSummary;
+use App\Mcp\Tools\NethServer\Ns8ModuleRuntime;
 use App\Mcp\Tools\NethServer\Ping as Ns8Ping;
 use App\Mcp\Tools\NethServer\PrometheusQuery;
 use App\Mcp\Tools\NethServer\ReadLogs;
@@ -131,6 +135,10 @@ class PointerServer extends Server
         ClusterAction::class,
         ModuleAction::class,
         AsteriskCli::class,
+        NethvoiceCallAttempt::class,
+        NethvoiceSignalingPath::class,
+        Ns8LogSummary::class,
+        Ns8ModuleRuntime::class,
         Rtpengine::class,
         AuditLog::class,
         Ns8Ping::class,

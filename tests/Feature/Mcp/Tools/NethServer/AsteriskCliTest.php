@@ -6,12 +6,13 @@ use App\Services\Remote\CommandResult;
 use Illuminate\Validation\ValidationException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
+use Laravel\Mcp\ResponseFactory;
 use Tests\Fakes\FakeRemoteExecutor;
 
 /**
  * @param  array<string, mixed>  $arguments
  */
-function asteriskCli(RemoteExecutor $executor, array $arguments): Response
+function asteriskCli(RemoteExecutor $executor, array $arguments): Response|ResponseFactory
 {
     return (new AsteriskCli($executor))
         ->handle(new Request(['sos_id' => 'a1b2c3d4-0000-0000-0000-000000000000', ...$arguments]));
@@ -73,6 +74,9 @@ test('it rejects unsafe input without running anything', function (array $argume
 })->with([
     'missing module' => [['command' => 'core show uptime']],
     'missing command' => [['module' => 'nethvoice1']],
+    'unscoped dialplan' => [['module' => 'nethvoice1', 'command' => 'dialplan show']],
+    'injected context' => [['module' => 'nethvoice1', 'command' => 'dialplan show', 'context' => 'from-internal;quit']],
+    'unexpected context' => [['module' => 'nethvoice1', 'command' => 'core show uptime', 'context' => 'from-internal']],
     'command outside the whitelist' => [['module' => 'nethvoice1', 'command' => 'pjsip show contacts']],
     'write command' => [['module' => 'nethvoice1', 'command' => 'core restart now']],
     'module with a shell character' => [['module' => 'nethvoice1;reboot', 'command' => 'core show uptime']],

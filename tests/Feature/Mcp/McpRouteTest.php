@@ -63,7 +63,7 @@ test('a personal access token hides run-command, the tool requests and the tools
     Passport::actingAs(User::factory()->role(Role::Contributor)->create(), guard: 'passport', client: $client);
 
     expect(listedMcpTools())
-        ->toContain('what-is-it', 'upvote-playbook')
+        ->toContain('what-is-it', 'upvote-playbook', 'nethvoice-signaling-path', 'ns8-module-runtime', 'ns8-log-summary', 'nethvoice-call-attempt', 'asterisk-cli')
         ->not->toContain('run-command', 'run-command-approved', 'search-tool-requests', 'request-tool', 'upvote-tool-request', 'record-playbook', 'propose-playbook-change');
 });
 
