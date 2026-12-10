@@ -27,10 +27,14 @@ class PlaybooksTable
                 ->orderByRaw('case when verdict is null then 0 else 1 end')
                 ->latest('updated_at'))
             ->columns([
+                TextColumn::make('id')
+                    ->label('#')
+                    ->sortable(),
                 TextColumn::make('title')
                     ->searchable(query: fn (Builder $query, string $search) => $query->where(
                         fn (Builder $searchQuery) => $searchQuery
-                            ->whereLike('title', "%{$search}%")
+                            ->when(ctype_digit($search), fn (Builder $idQuery) => $idQuery->orWhere('id', (int) $search))
+                            ->orWhereLike('title', "%{$search}%")
                             ->orWhereLike('body', "%{$search}%")
                             ->orWhereHas('tags', fn (Builder $tagQuery) => $tagQuery->whereLike('name', "%{$search}%")),
                     ))

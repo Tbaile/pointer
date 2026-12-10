@@ -52,6 +52,7 @@ test('the list filters playbooks', function (Closure $apply, string $expected) {
         ->assertCanNotSeeTableRecords(collect($playbooks)->except($expectedIds));
 })->with([
     'search by tag' => [fn ($component) => $component->searchTable('adbl'), 'tagged'],
+    'search by id' => [fn ($component) => $component->searchTable((string) Playbook::query()->where('title', 'Disk full')->value('id')), 'confirmed'],
     'product' => [fn ($component) => $component->filterTable('system_type', ['nethserver']), 'nethserver'],
     'confirmed' => [fn ($component) => $component->filterTable('verdict', ['confirmed']), 'confirmed'],
     'unverified' => [fn ($component) => $component->filterTable('verdict', ['unverified']), 'nethserver,withProposal,tagged'],
