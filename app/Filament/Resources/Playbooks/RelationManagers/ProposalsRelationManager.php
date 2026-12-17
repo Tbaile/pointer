@@ -31,6 +31,9 @@ class ProposalsRelationManager extends RelationManager
             ->modifyQueryUsing(fn (Builder $query) => $query->with(['playbook.tags', 'user', 'reviewer']))
             ->defaultSort('created_at', 'desc')
             ->columns([
+                TextColumn::make('id')
+                    ->label('#')
+                    ->sortable(),
                 TextColumn::make('reason')
                     ->wrap(),
                 TextColumn::make('user.name')
