@@ -55,7 +55,7 @@ RUN mkdir -p storage/app/private storage/app/public storage/framework/cache/data
     && composer check-platform-reqs --no-dev \
     && composer dump-autoload --optimize --no-dev
 
-FROM node:26.15.0-alpine AS assets
+FROM node:26.15.1-alpine AS assets
 
 WORKDIR /app
 
