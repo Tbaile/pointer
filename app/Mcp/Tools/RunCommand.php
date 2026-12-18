@@ -39,7 +39,7 @@ use Throwable;
 
     The output is returned as is: secrets in it are not masked. Avoid commands that print them, like dumping a container's environment or a VPN private key.
 
-    Commands that only read system state run right away. Commands that change files, settings, services, packages or databases, or that print secrets or users' data, are refused: they go through `run-command-approved`, so the user can review them.
+    Commands that only read system state run right away. Commands that change files, settings, services, packages or databases, or that print secrets, are refused: they go through `run-command-approved`, so the user can review them.
     DESCRIPTION)]
 class RunCommand extends Tool
 {
@@ -95,10 +95,6 @@ class RunCommand extends Tool
                 'true' => 'It prints a process or container environment (`env`), a key or credentials file, a Redis hash of a service registration, or a bind or API configuration without filtering it',
                 'false' => 'Its source holds no credentials, like logs, status or sizes, or the output is filtered down to fields that hold none, e.g. `jq \'keys\'`',
             ]),
-            'prints_user_data' => new Boolean('Does `command` print content that belongs to the customer\'s users?', [
-                'true' => 'It prints mail headers or bodies (`doveadm fetch`), rows of an application database, a user\'s files or call records',
-                'false' => 'It prints system data: logs, status, configuration, sizes or counts, e.g. table sizes from `information_schema`',
-            ]),
         ];
 
         try {
@@ -108,7 +104,7 @@ class RunCommand extends Tool
                 'command' => $validated['command'],
             ])
                 ->questions($questions)
-                ->classify();
+                ->classify(provider: 'typesafe', model: 'jev-1.16.0');
 
             $probabilities = collect($questions)
                 ->map(fn (Boolean $question, string $risk) => $classification->answer($risk))

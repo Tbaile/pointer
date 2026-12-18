@@ -41,7 +41,6 @@ function riskAnswers(array $probabilities = []): array
         'changes_packages' => 0.01,
         'writes_database' => 0.01,
         'prints_secrets' => 0.01,
-        'prints_user_data' => 0.01,
         ...$probabilities,
     ];
 
@@ -86,17 +85,17 @@ test('it reports a broken session as an error', function () {
 });
 
 test('it refuses a command flagged with a risk without running it', function () {
-    Classification::fake([riskAnswers(['prints_user_data' => 0.9, 'writes_database' => 0.4])]);
+    Classification::fake([riskAnswers(['prints_secrets' => 0.9, 'writes_database' => 0.4])]);
     $executor = new FakeRemoteExecutor(new CommandResult(''));
 
     $result = runCommand($executor, ['command' => 'runagent -m webtop1 mysql -e "select * from users"']);
 
     expect($result)->toBeInstanceOf(Response::class);
     expect((string) $result->content())
-        ->toStartWith('Not run: flagged as writes_database, prints_user_data. Call `search-tool-requests`')
+        ->toStartWith('Not run: flagged as writes_database, prints_secrets. Call `search-tool-requests`')
         ->toContain('call `run-command-approved` with the same `command` and that request\'s id as `tool_request_id`');
     expect($executor->calledWithCommand)->toBeNull();
-    Classification::assertClassified(fn ($prompt) => $prompt->contains('runagent -m webtop1 mysql') && $prompt->count() === 7);
+    Classification::assertClassified(fn ($prompt) => $prompt->contains('runagent -m webtop1 mysql') && $prompt->count() === 6 && $prompt->model === 'jev-1.16.0');
 });
 
 test('it refuses a flagged command without pointing to run-command-approved on a personal access token', function () {
@@ -124,7 +123,7 @@ test('it records the classification and token usage', function () {
     Classification::fake([new ClassificationResponse(
         riskAnswers(['writes_files' => 0.02, 'prints_secrets' => 0.5]),
         new TextUsage(392, 41),
-        new Meta('typesafe', 'jev-1.14.0'),
+        new Meta('typesafe', 'jev-1.16.0'),
     )]);
 
     runCommand(new FakeRemoteExecutor(new CommandResult('')), ['command' => 'df -h']);
@@ -141,9 +140,8 @@ test('it records the classification and token usage', function () {
         'changes_packages' => 0.01,
         'writes_database' => 0.01,
         'prints_secrets' => 0.5,
-        'prints_user_data' => 0.01,
     ]);
-    expect($record->model)->toBe('jev-1.14.0');
+    expect($record->model)->toBe('jev-1.16.0');
     expect($record->input_tokens)->toBe(392);
     expect($record->output_tokens)->toBe(41);
     expect($record->error)->toBeNull();

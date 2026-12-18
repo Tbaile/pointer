@@ -27,10 +27,9 @@ class CommandClassificationFactory extends Factory
                 'changes_packages' => 0.01,
                 'writes_database' => 0.01,
                 'prints_secrets' => 0.04,
-                'prints_user_data' => 0.02,
             ],
             'flagged' => [],
-            'model' => 'jev-1.14.0',
+            'model' => 'jev-1.16.0',
             'input_tokens' => fake()->numberBetween(300, 500),
             'output_tokens' => fake()->numberBetween(30, 60),
         ];
