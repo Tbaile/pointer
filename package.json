@@ -10,10 +10,7 @@
         "format:check": "prettier --check \"resources/views/**/*.blade.php\""
     },
     "optionalDependencies": {
-        "@laravel/multiplex": "^0.4.1",
-        "@rollup/rollup-linux-x64-gnu": "4.71.0",
-        "@tailwindcss/oxide-linux-x64-gnu": "^4.0.1",
-        "lightningcss-linux-x64-gnu": "^1.29.1"
+        "@laravel/multiplex": "^0.4.1"
     },
     "devDependencies": {
         "@fontsource/poppins": "^5.3.0",
