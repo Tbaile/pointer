@@ -58,13 +58,13 @@ test('a technician cannot call record-playbook', function () {
     ])->assertJsonPath('error.message', 'Tool [record-playbook] not found.');
 });
 
-test('a personal access token hides run-command, the tool requests and the tools that wait for a person', function () {
+test('a personal access token keeps run-command and hides the tool requests and the tools that wait for a person', function () {
     $client = app(ClientRepository::class)->createPersonalAccessGrantClient('Agents', 'users');
     Passport::actingAs(User::factory()->role(Role::Contributor)->create(), guard: 'passport', client: $client);
 
     expect(listedMcpTools())
-        ->toContain('what-is-it', 'upvote-playbook')
-        ->not->toContain('run-command', 'run-command-approved', 'search-tool-requests', 'request-tool', 'upvote-tool-request', 'record-playbook', 'propose-playbook-change');
+        ->toContain('what-is-it', 'upvote-playbook', 'run-command')
+        ->not->toContain('run-command-approved', 'search-tool-requests', 'request-tool', 'upvote-tool-request', 'record-playbook', 'propose-playbook-change');
 });
 
 test('an oauth token keeps run-command and the tool requests', function () {
@@ -79,7 +79,7 @@ test('a personal access token gets the unattended instructions', function () {
 
     expect(postJson('/mcp/pointer', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-06-18', 'capabilities' => (object) [], 'clientInfo' => ['name' => 'test', 'version' => '1']]])->assertOk()->json('result.instructions'))
         ->toContain('This session is unattended')
-        ->not->toContain('run-command', 'request-tool');
+        ->not->toContain('run-command-approved', 'request-tool');
 });
 
 test('the instructions list the tools the user gets', function () {
