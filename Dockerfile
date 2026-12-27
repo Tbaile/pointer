@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM dunglas/frankenphp:1.14.2-php8.5.14-alpine AS base
+FROM dunglas/frankenphp:1.14.3-php8.5.14-alpine AS base
 
 RUN apk add --no-cache openssh-client-default
 
